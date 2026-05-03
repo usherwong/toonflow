@@ -1,3 +1,7 @@
+import dotenv from "dotenv";
+
+dotenv.config({ quiet: true });
+
 // 判断是否为打包后的 Electron 环境
 const isElectron = typeof process.versions?.electron !== "undefined";
 let isPackaged = false;

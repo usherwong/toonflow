@@ -3,6 +3,7 @@ import getPath, { isEletron } from "@/utils/getPath";
 import fs from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
+import crypto from "node:crypto";
 
 // 规范化路径：去除前导斜杠，并将路径分隔符统一转换为系统分隔符
 function normalizeUserPath(userPath: string): string {
@@ -21,6 +22,48 @@ function resolveSafeLocalPath(userPath: string, rootDir: string): string {
     throw new Error(`${userPath} 不在 OSS 根目录内`);
   }
   return absPath;
+}
+
+function getMimeType(userRelPath: string): string {
+  const ext = path.extname(userRelPath).toLowerCase();
+  const mimeTypes: Record<string, string> = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".tiff": "image/tiff",
+    ".tif": "image/tiff",
+    ".mp4": "video/mp4",
+    ".mp3": "audio/mpeg",
+  };
+  return mimeTypes[ext] || "application/octet-stream";
+}
+
+function isAliyunOssEnabled(): boolean {
+  return Boolean(
+    process.env.OSS_BUCKET &&
+      process.env.OSS_ENDPOINT &&
+      process.env.OSS_ACCESS_KEY_ID &&
+      process.env.OSS_ACCESS_KEY_SECRET,
+  );
+}
+
+function getAliyunObjectKey(userRelPath: string): string {
+  return normalizeUserPath(userRelPath).split(path.sep).join("/");
+}
+
+function getAliyunObjectUrl(objectKey: string): string {
+  const endpoint = process.env.OSS_ENDPOINT!.replace(/\/+$/, "");
+  const endpointUrl = new URL(endpoint);
+  return `${endpointUrl.protocol}//${process.env.OSS_BUCKET}.${endpointUrl.host}/${objectKey}`;
+}
+
+function signAliyunOss(stringToSign: string): string {
+  return crypto.createHmac("sha1", process.env.OSS_ACCESS_KEY_SECRET!).update(stringToSign).digest("base64");
 }
 
 class OSS {
@@ -50,6 +93,16 @@ class OSS {
     if (!prefix) prefix = "oss";
     await this.ensureInit();
     const safePath = normalizeUserPath(userRelPath);
+    if (prefix === "oss" && isAliyunOssEnabled()) {
+      const objectKey = getAliyunObjectKey(safePath);
+      const expires = Math.floor(Date.now() / 1000) + Number(process.env.OSS_SIGNED_URL_EXPIRES || 3600);
+      const signature = signAliyunOss(`GET\n\n\n${expires}\n/${process.env.OSS_BUCKET}/${objectKey}`);
+      const url = new URL(getAliyunObjectUrl(objectKey));
+      url.searchParams.set("OSSAccessKeyId", process.env.OSS_ACCESS_KEY_ID!);
+      url.searchParams.set("Expires", String(expires));
+      url.searchParams.set("Signature", signature);
+      return url.toString();
+    }
     // URL 始终使用 /，所以这里需要将系统分隔符转回 /
     let url = `/${prefix}/`;
     if (process.env.ossURL && process.env.ossURL !== "") url = process.env.ossURL + `/${prefix}/`;
@@ -85,27 +138,8 @@ class OSS {
       throw new Error(`${userRelPath} 不是文件`);
     }
 
-    // 获取文件扩展名并确定 MIME 类型
-    const ext = path.extname(userRelPath).toLowerCase();
-    const mimeTypes: Record<string, string> = {
-      ".jpg": "image/jpeg",
-      ".jpeg": "image/jpeg",
-      ".png": "image/png",
-      ".gif": "image/gif",
-      ".webp": "image/webp",
-      ".bmp": "image/bmp",
-      ".svg": "image/svg+xml",
-      ".ico": "image/x-icon",
-      ".tiff": "image/tiff",
-      ".tif": "image/tiff",
-      ".mp4": "video/mp4",
-      ".mp3": "audio/mpeg",
-    };
-
-    const mimeType = mimeTypes[ext];
-    if (!mimeType) {
-      throw new Error(`不支持的图片格式: ${ext}。支持的格式: ${Object.keys(mimeTypes).join(", ")}`);
-    }
+    const mimeType = getMimeType(userRelPath);
+    if (mimeType === "application/octet-stream") throw new Error(`不支持的图片格式: ${path.extname(userRelPath).toLowerCase()}`);
 
     // 读取文件并转换为 base64
     const data = await fs.readFile(absPath);
@@ -154,6 +188,28 @@ class OSS {
     // 自动去除可能存在的 Data URL 前缀（如 "data:image/png;base64,"）
     const buffer = typeof data === "string" ? Buffer.from(data.replace(/^data:[^;]+;base64,/, ""), "base64") : data;
     await fs.writeFile(absPath, buffer);
+    if (isAliyunOssEnabled()) await this.uploadToAliyun(userRelPath, buffer);
+  }
+
+  private async uploadToAliyun(userRelPath: string, data: Buffer): Promise<void> {
+    const objectKey = getAliyunObjectKey(userRelPath);
+    const date = new Date().toUTCString();
+    const contentType = getMimeType(userRelPath);
+    const resource = `/${process.env.OSS_BUCKET}/${objectKey}`;
+    const signature = signAliyunOss(`PUT\n\n${contentType}\n${date}\n${resource}`);
+    const response = await fetch(getAliyunObjectUrl(objectKey), {
+      method: "PUT",
+      headers: {
+        Authorization: `OSS ${process.env.OSS_ACCESS_KEY_ID}:${signature}`,
+        Date: date,
+        "Content-Type": contentType,
+      },
+      body: data as unknown as BodyInit,
+    });
+    if (!response.ok) {
+      const message = await response.text().catch(() => "");
+      throw new Error(`上传阿里云 OSS 失败：${response.status} ${message}`);
+    }
   }
 
   /**
@@ -199,6 +255,7 @@ class OSS {
       await sharp(srcAbsPath)
         .resize(512, 512, { fit: "inside", withoutEnlargement: true })
         .toFile(dstAbsPath);
+      if (isAliyunOssEnabled()) await this.uploadToAliyun(smallImageRelPath, await fs.readFile(dstAbsPath));
       console.info(`[${dstAbsPath}]小图写入成功`);
       return this.getFileUrl(smallImageRelPath);
     } catch (e) {

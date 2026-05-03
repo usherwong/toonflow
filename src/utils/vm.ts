@@ -29,6 +29,7 @@ export default function runCode(code: string, vendor?: Record<string, any>) {
     createGoogleGenerativeAI,
     zipImage,
     zipImageResolution,
+    base64ToOssUrl,
     urlToBase64,
     mergeImages,
     pollTask,
@@ -83,6 +84,30 @@ export async function urlToBase64(url: string): Promise<string> {
   const mime = res.headers["content-type"] || "image/jpeg";
   const b64 = Buffer.from(res.data).toString("base64");
   return `data:${mime};base64,${b64}`;
+}
+
+export async function base64ToOssUrl(data: string, fileName?: string): Promise<string> {
+  if (/^https?:\/\//i.test(data)) return data;
+
+  const match = data.match(/^data:([^;]+);base64,(.+)$/);
+  const mime = match?.[1] || "image/png";
+  const base64 = match?.[2] || data;
+  const extMap: Record<string, string> = {
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "video/mp4": "mp4",
+    "video/quicktime": "mov",
+    "video/mov": "mov",
+    "audio/mpeg": "mp3",
+    "audio/wav": "wav",
+  };
+  const ext = extMap[mime.toLowerCase()] || "png";
+  const safeFileName = fileName || `reference-${Date.now()}-${Math.random().toString(16).slice(2)}.${ext}`;
+  const relPath = `tmp/happyhorse/${safeFileName.replace(/[^\w.-]/g, "_")}`;
+  await u.oss.writeFile(relPath, Buffer.from(base64, "base64"));
+  return await u.oss.getFileUrl(relPath);
 }
 
 export async function pollTask(

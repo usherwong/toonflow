@@ -13,10 +13,11 @@ export default router.post(
     modelName: z.string(),
     id: z.string(),
     imageBase64: z.string().optional(),
+    imageBase64List: z.array(z.string()).optional(),
     prompt: z.string(),
   }),
   async (req, res) => {
-    const { modelName, imageBase64, id, prompt } = req.body;
+    const { modelName, imageBase64, imageBase64List, id, prompt } = req.body;
 
     try {
       const vendorConfigData = await u.db("o_vendorConfig").where("id", id).first();
@@ -24,9 +25,13 @@ export default router.post(
       if (!vendorConfigData) return res.status(500).send(error("未找到该供应商配置"));
       if (!vendorConfigData.models) return res.status(500).send(error("未找到模型列表"));
 
+      const references = (imageBase64List?.length ? imageBase64List : imageBase64 ? [imageBase64] : [])
+        .filter(Boolean)
+        .map((base64: string) => ({ type: "image" as const, base64 }));
+
       const reqFn = await u.Ai.Image(`${id}:${modelName}`).run({
         prompt: prompt,
-        referenceList: [{type:"image",base64:imageBase64}], //输入的图片提示词
+        referenceList: references, // 输入的图片提示词
         size: "1K", // 图片尺寸
         aspectRatio: "16:9",
       });
