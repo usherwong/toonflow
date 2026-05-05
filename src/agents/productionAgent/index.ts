@@ -40,6 +40,48 @@ function buildMemPrompt(mem: Awaited<ReturnType<Memory["get"]>>): string {
   return `## Memory\n以下是你对用户的记忆，可作为参考但不要主动提及：\n${memoryContext}`;
 }
 
+function extractXmlTagValue(text: string, tag: string) {
+  const match = text.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`));
+  return (match?.[1] ?? text).trim();
+}
+
+async function saveProductionFlowValue(resTool: ResTool, key: "scriptPlan" | "storyboardTable", value: string) {
+  if (!value.trim()) return;
+  const { projectId, scriptId } = resTool.data;
+  if (!projectId || !scriptId) return;
+
+  const row = await u.db("o_agentWorkData").where("projectId", String(projectId)).andWhere("episodesId", String(scriptId)).first();
+  const data = row?.data
+    ? JSON.parse(row.data)
+    : {
+        script: "",
+        scriptPlan: "",
+        storyboardTable: "",
+        assets: [],
+        storyboard: [],
+        workbench: { videoList: [] },
+      };
+  data[key] = value;
+
+  if (row) {
+    await u
+      .db("o_agentWorkData")
+      .where("projectId", String(projectId))
+      .where("key", "productionAgent")
+      .andWhere("episodesId", String(scriptId))
+      .update({ data: JSON.stringify(data) });
+  } else {
+    await u.db("o_agentWorkData").insert({
+      projectId,
+      episodesId: scriptId,
+      key: "productionAgent",
+      data: JSON.stringify(data),
+    });
+  }
+
+  resTool.socket.emit("setFlowData", { key, value });
+}
+
 export async function runDecisionAI(ctx: AgentContext) {
   const { isolationKey, text, abortSignal } = ctx;
   const memory = new Memory("productionAgent", isolationKey);
@@ -92,6 +134,9 @@ export async function runDecisionAI(ctx: AgentContext) {
     currentMsg = ctx.msg;
     return currentMsg;
   });
+  if (ctx.msg !== currentMsg) {
+    ctx.msg.complete();
+  }
 }
 
 async function createSubAgent(parentCtx: AgentContext) {
@@ -105,6 +150,7 @@ async function createSubAgent(parentCtx: AgentContext) {
     memoryKey,
     tools: extraTools,
     messages,
+    flowDataKey,
   }: {
     key: `${string}:${string}`;
     prompt: string;
@@ -113,6 +159,7 @@ async function createSubAgent(parentCtx: AgentContext) {
     memoryKey: string;
     tools?: Record<string, any>;
     messages?: { role: "user" | "assistant" | "system"; content: string }[];
+    flowDataKey?: "scriptPlan" | "storyboardTable";
   }) {
     parentCtx.msg.complete();
     const subMsg = resTool.newMessage("assistant", name);
@@ -131,6 +178,9 @@ async function createSubAgent(parentCtx: AgentContext) {
         name,
         createTime: new Date(subMsg.datetime).getTime(),
       });
+      if (flowDataKey) {
+        await saveProductionFlowValue(resTool, flowDataKey, extractXmlTagValue(fullResponse, flowDataKey));
+      }
     }
 
     parentCtx.msg = resTool.newMessage("assistant", "视频策划");
@@ -253,6 +303,7 @@ async function createSubAgent(parentCtx: AgentContext) {
         system: systemPrompt + addPrompt,
         name: "执行导演",
         memoryKey: "assistant:execution",
+        flowDataKey: "scriptPlan",
         messages: [
           { role: "assistant", content: artSkills.prompt + `\n${modelInfo}` },
           { role: "user", content: prompt + addPrompt },
@@ -338,6 +389,7 @@ async function createSubAgent(parentCtx: AgentContext) {
         system: systemPrompt + addPrompt,
         name: "执行导演",
         memoryKey: "assistant:execution",
+        flowDataKey: "storyboardTable",
         messages: [
           { role: "assistant", content: productionSkills.prompt + `\n${modelInfo}` },
           { role: "user", content: prompt + addPrompt },

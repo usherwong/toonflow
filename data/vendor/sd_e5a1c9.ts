@@ -188,10 +188,19 @@ const textRequest = (model: TextModel) => {
   return createOpenAI({ baseURL: getBaseUrl(), apiKey }).chat(model.modelName);
 };
 
+const normalizeImageRef = async (base64: string): Promise<string> => {
+  const dataUrl = base64.startsWith("data:") ? base64 : `data:image/png;base64,${base64}`;
+  const bytes = Math.ceil((dataUrl.split(",")[1] || "").length * 3 / 4);
+  if (bytes <= 9 * 1024 * 1024) return dataUrl;
+  return await zipImage(dataUrl, 9 * 1024 * 1024);
+};
+
 const imageRequest = async (config: ImageConfig, model: ImageModel): Promise<string> => {
-  const imageRefs = (config.referenceList || [])
-    .filter((ref) => ref.type === "image" && ref.base64)
-    .map((ref) => (ref.base64!.startsWith("data:") ? ref.base64! : `data:image/png;base64,${ref.base64}`));
+  const imageRefs = await Promise.all(
+    (config.referenceList || [])
+      .filter((ref) => ref.type === "image" && ref.base64)
+      .map((ref) => normalizeImageRef(ref.base64!)),
+  );
 
   const body: Record<string, any> = {
     model: model.modelName,

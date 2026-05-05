@@ -110,6 +110,20 @@ async function getModelConfig(value: AiType | `${string}:${string}`) {
   return null;
 }
 
+function normalizeTemperature(value: unknown): number | undefined {
+  if (value === null || value === undefined || value === "") return undefined;
+  const temperature = Number(value);
+  if (!Number.isFinite(temperature)) return undefined;
+  return Math.min(1, Math.max(0, temperature));
+}
+
+function normalizeMaxOutputTokens(value: unknown): number | undefined {
+  if (value === null || value === undefined || value === "") return undefined;
+  const maxOutputTokens = Number(value);
+  if (!Number.isFinite(maxOutputTokens) || maxOutputTokens <= 0) return undefined;
+  return Math.floor(maxOutputTokens);
+}
+
 async function getVendorTemplateFn(
   fnName: "textRequest",
   modelName: `${string}:${string}`,
@@ -196,24 +210,28 @@ class AiText {
   }
   async invoke(input: Omit<Parameters<typeof generateText>[0], "model">) {
     const config = await getModelConfig(this.AiType);
+    const temperature = normalizeTemperature(config?.temperature);
+    const maxOutputTokens = normalizeMaxOutputTokens(config?.maxOutputTokens);
 
     return generateText({
       ...(input.tools && { stopWhen: stepCountIs(Object.keys(input.tools).length * 50) }),
       ...input,
       model: await this.resolveModel(),
-      ...(config?.temperature && { temperature: config.temperature }),
-      ...(config?.maxOutputTokens && { maxOutputTokens: config.maxOutputTokens }),
+      ...(temperature !== undefined && { temperature }),
+      ...(maxOutputTokens !== undefined && { maxOutputTokens }),
     } as Parameters<typeof generateText>[0]);
   }
   async stream(input: Omit<Parameters<typeof streamText>[0], "model">) {
     const config = await getModelConfig(this.AiType);
+    const temperature = normalizeTemperature(config?.temperature);
+    const maxOutputTokens = normalizeMaxOutputTokens(config?.maxOutputTokens);
 
     return streamText({
       ...(input.tools && { stopWhen: stepCountIs(Object.keys(input.tools).length * 50) }),
       ...input,
       model: await this.resolveModel(extractReasoningMiddleware({ tagName: "reasoning_content", separator: "\n" })),
-      ...(config?.temperature && { temperature: config.temperature }),
-      ...(config?.maxOutputTokens && { maxOutputTokens: config.maxOutputTokens }),
+      ...(temperature !== undefined && { temperature }),
+      ...(maxOutputTokens !== undefined && { maxOutputTokens }),
     } as Parameters<typeof streamText>[0]);
   }
 }

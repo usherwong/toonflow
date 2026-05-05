@@ -7,6 +7,8 @@ import { validateFields } from "@/middleware/middleware";
 import { Output } from "ai";
 const router = express.Router();
 
+export const resolveDerivedAssetImageQuality = (_projectImageQuality?: string | null): "2K" => "2K";
+
 export default router.post(
   "/",
   validateFields({
@@ -19,6 +21,8 @@ export default router.post(
     const { assetIds, projectId, scriptId, concurrentCount = 5 } = req.body;
 
     const projectSettingData = await u.db("o_project").where("id", projectId).select("imageModel", "imageQuality", "artStyle").first();
+
+    const imageQuality = resolveDerivedAssetImageQuality(projectSettingData?.imageQuality);
 
     const assetsDataArr = await u.db("o_assets").whereIn("id", assetIds).select("id", "describe", "name", "type", "assetsId");
     const parentIds = assetsDataArr.map((item) => item.assetsId).filter((id) => id !== null);
@@ -58,7 +62,7 @@ export default router.post(
         assetsId: item.id,
         type: item.type,
         state: "生成中",
-        resolution: projectSettingData?.imageQuality,
+        resolution: imageQuality,
         model: projectSettingData?.imageModel,
       });
       imageIdMap[item.id!] = imageId;
@@ -88,7 +92,7 @@ export default router.post(
       try {
         const repeloadObj = {
           prompt: text,
-          size: projectSettingData?.imageQuality as "1K" | "2K" | "4K",
+          size: imageQuality,
           aspectRatio: "16:9" as `${number}:${number}`,
         };
         const imageCls = await u.Ai.Image(projectSettingData?.imageModel as `${string}:${string}`).run(
@@ -105,7 +109,7 @@ export default router.post(
         );
         const savePath = `/${projectId}/assets/${scriptId}/${item.type}/${u.uuid()}.jpg`;
         await imageCls.save(savePath);
-        await u.db("o_image").where({ id: imageId }).update({ state: "已完成", filePath: savePath });
+        await u.db("o_image").where({ id: imageId }).update({ state: "已完成", filePath: savePath, errorReason: null });
         return {
           id: item.id!,
           state: "已完成",

@@ -22,6 +22,44 @@ export interface AgentContext {
   };
 }
 
+type PlanDataKey = "storySkeleton" | "adaptationStrategy";
+
+export function extractPlanDataValue(key: PlanDataKey, text: string): string {
+  const xmlMatch = text.match(new RegExp(`<${key}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${key}>`, "i"));
+  const rawValue = xmlMatch ? xmlMatch[1] : text;
+
+  return rawValue
+    .replace(new RegExp(`</?${key}(?:\\s[^>]*)?>`, "gi"), "")
+    .split("\n")
+    .filter((line) => !/已保存.*右侧工作台/.test(line.trim()))
+    .join("\n")
+    .trim();
+}
+
+async function savePlanData(projectId: number | string | undefined, key: PlanDataKey, value: string) {
+  if (!projectId || !value.trim()) return;
+
+  const projectIdNum = Number(projectId);
+  const row = await u.db("o_agentWorkData").where({ projectId: projectIdNum, key: "scriptAgent" }).first();
+  const data = row?.data ? JSON.parse(row.data) : { storySkeleton: "", adaptationStrategy: "" };
+  data[key] = value;
+
+  if (row) {
+    await u
+      .db("o_agentWorkData")
+      .where({ id: row.id })
+      .update({ data: JSON.stringify(data), updateTime: Date.now() });
+  } else {
+    await u.db("o_agentWorkData").insert({
+      projectId: projectIdNum,
+      key: "scriptAgent",
+      data: JSON.stringify(data),
+      createTime: Date.now(),
+      updateTime: Date.now(),
+    });
+  }
+}
+
 function buildMemPrompt(mem: Awaited<ReturnType<Memory["get"]>>): string {
   let memoryContext = "";
   if (mem.rag.length) {
@@ -100,6 +138,7 @@ function createSubAgent(parentCtx: AgentContext) {
     memoryKey,
     tools: extraTools,
     messages,
+    planDataKey,
   }: {
     key: `${string}:${string}`;
     prompt: string;
@@ -108,6 +147,7 @@ function createSubAgent(parentCtx: AgentContext) {
     memoryKey: string;
     tools?: Record<string, any>;
     messages?: { role: "user" | "assistant" | "system"; content: string }[];
+    planDataKey?: PlanDataKey;
   }) {
     parentCtx.msg.complete();
     const subMsg = resTool.newMessage("assistant", name);
@@ -120,6 +160,14 @@ function createSubAgent(parentCtx: AgentContext) {
     });
 
     const fullResponse = await consumeFullStream(fullStream, subMsg);
+
+    if (planDataKey) {
+      const value = extractPlanDataValue(planDataKey, fullResponse);
+      if (value) {
+        await savePlanData(resTool.data.projectId, planDataKey, value);
+        resTool.socket.emit("setPlanData", { key: planDataKey, value });
+      }
+    }
 
     if (fullResponse.trim()) {
       await memory.add(memoryKey, removeAllXmlTags(fullResponse), {
@@ -154,6 +202,7 @@ function createSubAgent(parentCtx: AgentContext) {
         name: "编剧",
         memoryKey: "assistant:execution:storySkeleton",
         messages: [{ role: "user", content: prompt + formatPrompt }],
+        planDataKey: "storySkeleton",
       });
     },
   });
@@ -174,6 +223,7 @@ function createSubAgent(parentCtx: AgentContext) {
         name: "编剧",
         memoryKey: "assistant:execution:adaptationStrategy",
         messages: [{ role: "user", content: prompt + formatPrompt }],
+        planDataKey: "adaptationStrategy",
       });
     },
   });
