@@ -29,6 +29,38 @@ interface TrackItem {
   videoList: VideoItem[];
 }
 
+type TrackRecord = { id?: number | null };
+type StoryboardTrackRecord = { trackId?: number | null; index?: number | null };
+
+export function filterAndOrderTracksByStoryboard<T extends TrackRecord>(
+  trackData: T[],
+  storyboardList: StoryboardTrackRecord[],
+): T[] {
+  const firstIndexByTrackId = new Map<number, number>();
+  storyboardList.forEach((storyboard) => {
+    if (storyboard.trackId == null) return;
+    const trackId = Number(storyboard.trackId);
+    if (!Number.isFinite(trackId)) return;
+    const storyboardIndex = Number.isFinite(Number(storyboard.index)) ? Number(storyboard.index) : Number.MAX_SAFE_INTEGER;
+    const currentFirstIndex = firstIndexByTrackId.get(trackId);
+    if (currentFirstIndex == null || storyboardIndex < currentFirstIndex) {
+      firstIndexByTrackId.set(trackId, storyboardIndex);
+    }
+  });
+
+  const tracksById = new Map<number, T>();
+  trackData.forEach((track) => {
+    if (track.id == null) return;
+    const trackId = Number(track.id);
+    if (Number.isFinite(trackId)) tracksById.set(trackId, track);
+  });
+
+  return [...firstIndexByTrackId.entries()]
+    .sort(([leftId, leftIndex], [rightId, rightIndex]) => leftIndex - rightIndex || leftId - rightId)
+    .map(([trackId]) => tracksById.get(trackId))
+    .filter((track): track is T => Boolean(track));
+}
+
 export default router.post(
   "/",
   validateFields({
@@ -152,7 +184,7 @@ export default router.post(
       );
     }
 
-    const trackData = await u.db("o_videoTrack").where({ projectId, scriptId });
+    const trackData = filterAndOrderTracksByStoryboard(await u.db("o_videoTrack").where({ projectId, scriptId }), storyboardList);
     const videoList = await u.db("o_video").whereIn(
       "videoTrackId",
       trackData.map((t) => t.id),
